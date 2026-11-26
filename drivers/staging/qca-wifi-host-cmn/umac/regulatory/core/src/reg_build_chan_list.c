@@ -695,7 +695,8 @@ void reg_init_pdev_mas_chan_list(
 
 	pdev_priv_obj->dfs_region = mas_chan_params->dfs_region;
 
-	pdev_priv_obj->phybitmap = mas_chan_params->phybitmap;
+	pdev_priv_obj->phybitmap =
+		mas_chan_params->phybitmap & ~REGULATORY_PHYMODE_NO11AX;
 
 	pdev_priv_obj->reg_dmn_pair = mas_chan_params->reg_dmn_pair;
 	pdev_priv_obj->ctry_code =  mas_chan_params->ctry_code;
@@ -1731,7 +1732,8 @@ static void reg_store_regulatory_ext_info_to_socpriv(
 	uint32_t i;
 
 	soc_reg->num_phy = regulat_info->num_phy;
-	soc_reg->mas_chan_params[phy_id].phybitmap = regulat_info->phybitmap;
+	soc_reg->mas_chan_params[phy_id].phybitmap =
+		regulat_info->phybitmap & ~REGULATORY_PHYMODE_NO11AX;
 	soc_reg->mas_chan_params[phy_id].dfs_region = regulat_info->dfs_region;
 	soc_reg->mas_chan_params[phy_id].ctry_code = regulat_info->ctry_code;
 	soc_reg->mas_chan_params[phy_id].reg_dmn_pair =
@@ -2210,7 +2212,7 @@ QDF_STATUS reg_process_master_chan_list(
 
 	soc_reg->num_phy = regulat_info->num_phy;
 	soc_reg->mas_chan_params[phy_id].phybitmap =
-		regulat_info->phybitmap;
+		regulat_info->phybitmap & ~REGULATORY_PHYMODE_NO11AX;
 	soc_reg->mas_chan_params[phy_id].dfs_region =
 		regulat_info->dfs_region;
 	soc_reg->mas_chan_params[phy_id].ctry_code =
