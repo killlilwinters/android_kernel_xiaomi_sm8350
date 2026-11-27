@@ -13,6 +13,10 @@
 	qcom,led-mask = <1>; /* Channels 1*/
 };
 
+&pm8350c_switch2 {
+	qcom,led-mask = <1>; /* venus: single LED on channel 1 */
+};
+
 &pm8008i_l7 {
 	regulator-min-microvolt = <2904000>;
 	regulator-max-microvolt = <3104000>;
