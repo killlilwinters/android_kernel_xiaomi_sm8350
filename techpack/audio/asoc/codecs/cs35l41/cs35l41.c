@@ -44,6 +44,9 @@
 #include "wm_adsp.h"
 #include "cs35l41.h"
 #include "cs35l41_user.h"
+#ifdef CONFIG_ELUS_PROXIMITY
+#include <elliptic/elliptic_mixer_controls.h>
+#endif
 
 static const char * const cs35l41_supplies[] = {
 	"VA",
@@ -482,6 +485,51 @@ static const DECLARE_TLV_DB_RANGE(dig_vol_tlv,
 		1, 913, TLV_DB_MINMAX_ITEM(-10200, 1200));
 static DECLARE_TLV_DB_SCALE(amp_gain_tlv, 0, 1, 1);
 
+/*
+ * On venus the top (RCV) amplifier also emits the Elliptic Labs ultrasound
+ * proximity signal. At loudspeaker gain the ultrasound leaks into the
+ * microphones as an audible 93.75 Hz buzz, so keep ultrasound suspended for
+ * as long as the gain is non-zero. Ramp ultrasound down before the gain is
+ * raised and resume it only after the gain is back to zero.
+ */
+static int cs35l41_amp_pcm_gain_put(struct snd_kcontrol *kcontrol,
+				    struct snd_ctl_elem_value *ucontrol)
+{
+#ifdef CONFIG_ELUS_PROXIMITY
+	struct snd_soc_component *component =
+		snd_soc_kcontrol_component(kcontrol);
+	struct cs35l41_private *cs35l41 =
+		snd_soc_component_get_drvdata(component);
+	struct soc_mixer_control *mc =
+		(struct soc_mixer_control *)kcontrol->private_value;
+	long val = ucontrol->value.integer.value[0];
+	bool prev;
+	int ret;
+
+	if (!cs35l41->ultrasound_suspend_on_gain)
+		return snd_soc_put_volsw(kcontrol, ucontrol);
+
+	/* Reject invalid values before touching the ultrasound state */
+	if (val < 0 || val > mc->max - mc->min)
+		return -EINVAL;
+
+	if (val > 0) {
+		prev = elliptic_set_speaker_suspend(true);
+		ret = snd_soc_put_volsw(kcontrol, ucontrol);
+		if (ret < 0)
+			elliptic_set_speaker_suspend(prev);
+		return ret;
+	}
+
+	ret = snd_soc_put_volsw(kcontrol, ucontrol);
+	if (ret >= 0)
+		elliptic_set_speaker_suspend(false);
+	return ret;
+#else
+	return snd_soc_put_volsw(kcontrol, ucontrol);
+#endif
+}
+
 static const struct snd_kcontrol_new dre_ctrl =
 	SOC_DAPM_SINGLE("DRE Switch", CS35L41_PWR_CTRL3, 20, 1, 0);
 
@@ -694,7 +742,8 @@ static const struct snd_kcontrol_new dsp_rx2_mux =
 static const struct snd_kcontrol_new cs35l41_aud_controls[] = {
 	SOC_SINGLE_SX_TLV("Digital PCM Volume", CS35L41_AMP_DIG_VOL_CTRL,
 		      3, 0x4CF, 0x391, dig_vol_tlv),
-	SOC_SINGLE_TLV("AMP PCM Gain", CS35L41_AMP_GAIN_CTRL, 5, 0x14, 0,
+	SOC_SINGLE_EXT_TLV("AMP PCM Gain", CS35L41_AMP_GAIN_CTRL, 5, 0x14, 0,
+			snd_soc_get_volsw, cs35l41_amp_pcm_gain_put,
 			amp_gain_tlv),
 	SOC_SINGLE_RANGE("ASPTX1 Slot Position", CS35L41_SP_FRAME_TX_SLOT, 0,
 			 0, 7, 0),
@@ -2162,6 +2211,12 @@ static void cs35l41_component_remove(struct snd_soc_component *component)
 {
 	struct cs35l41_private *cs35l41 = snd_soc_component_get_drvdata(component);
 
+#ifdef CONFIG_ELUS_PROXIMITY
+	/* Never leave ultrasound suspended once the gain control is gone */
+	if (cs35l41->ultrasound_suspend_on_gain)
+		elliptic_set_speaker_suspend(false);
+#endif
+
 	wm_adsp2_component_remove(&cs35l41->dsp, component);
 }
 
@@ -2282,6 +2337,14 @@ static int cs35l41_handle_of_data(struct device *dev,
 					"cirrus,lrclk-force-output");
 	pdata->amp_gain_zc = of_property_read_bool(np,
 					"cirrus,amp-gain-zc");
+	/* Only one amplifier may carry this property */
+	cs35l41->ultrasound_suspend_on_gain = of_property_read_bool(np,
+					"xiaomi,ultrasound-suspend-on-gain");
+#ifndef CONFIG_ELUS_PROXIMITY
+	if (cs35l41->ultrasound_suspend_on_gain)
+		dev_warn(dev,
+			 "xiaomi,ultrasound-suspend-on-gain ignored without CONFIG_ELUS_PROXIMITY\n");
+#endif
 
 	if (of_property_read_u32(np, "cirrus,temp-warn_threshold", &val) >= 0)
 		pdata->temp_warn_thld = val | CS35L41_VALID_PDATA;

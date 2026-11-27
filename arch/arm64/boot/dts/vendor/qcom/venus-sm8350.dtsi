@@ -474,6 +474,8 @@ And public attribution of xiaomi platforms(like J2 and so and)
 		cirrus,boost-cap-microfarad = <15>;
 		cirrus,asp-sdout-hiz = <3>;
 		sound-name-prefix = "RCV";
+		/* Top amp shares the Elliptic ultrasound proximity transducer */
+		xiaomi,ultrasound-suspend-on-gain;
 		cirrus,gpio-config2 {
 			cirrus,gpio-src-select = <0x4>;
 			cirrus,gpio-output-enable;

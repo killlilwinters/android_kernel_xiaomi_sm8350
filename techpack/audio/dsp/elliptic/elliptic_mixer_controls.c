@@ -6,6 +6,8 @@
 #include <linux/wait.h>
 #include <linux/time.h>
 #include <linux/jiffies.h>
+#include <linux/delay.h>
+#include <linux/mutex.h>
 #include <sound/asound.h>
 #include <sound/soc.h>
 #include <sound/control.h>
@@ -319,6 +321,29 @@ int get_elliptic_diagnostics_data(uint8_t *diagdata, uint32_t max_size)
 
 static uint32_t ultrasound_enable_cache;
 
+/*
+ * The engine suspend state sent to the DSP is the OR of two requests:
+ *  - ultrasound_hal_suspend: the "Ultrasound Suspend" mixer control (audio HAL)
+ *  - ultrasound_spk_suspend: elliptic_set_speaker_suspend(), driven by the
+ *    loudspeaker amplifier that shares the ultrasound transducer.
+ * Only one amplifier may drive ultrasound_spk_suspend.
+ */
+static DEFINE_MUTEX(ultrasound_suspend_lock);
+static bool ultrasound_hal_suspend;
+static bool ultrasound_spk_suspend;
+
+static int elliptic_send_suspend(bool suspend)
+{
+	struct elliptic_system_configuration_parameter param;
+
+	memset(&param, 0, sizeof(param));
+	param.type = ESCPT_SUSPEND;
+	param.engine_suspend = suspend ? 1 : 0;
+
+	return elliptic_data_write(ELLIPTIC_ULTRASOUND_SET_PARAMS,
+				   (const char *)&param, sizeof(param));
+}
+
 int elliptic_ultrasound_enable_get(struct snd_kcontrol *kcontrol,
 					  struct snd_ctl_elem_value *ucontrol)
 {
@@ -331,6 +356,9 @@ int elliptic_ultrasound_enable_set(struct snd_kcontrol *kcontrol,
 {
 	static bool triggered_engine_info;
 	int32_t msg[4] = {0, 0, 0, 0};
+	int ret;
+
+	mutex_lock(&ultrasound_suspend_lock);
 
 	ultrasound_enable_cache = ucontrol->value.integer.value[0];
 
@@ -343,9 +371,23 @@ int elliptic_ultrasound_enable_set(struct snd_kcontrol *kcontrol,
 
 	msg[0] = ultrasound_enable_cache ? 1 : 0;
 
-	return elliptic_data_write(
+	ret = elliptic_data_write(
 		ELLIPTIC_ULTRASOUND_SET_PARAMS,
 		(const char *)msg, sizeof(msg));
+
+	/*
+	 * If the loudspeaker became loud while ultrasound was disabled, only the
+	 * cached flag was updated. Make sure the freshly enabled engine starts
+	 * out suspended.
+	 */
+	if (!ret && ultrasound_enable_cache && ultrasound_spk_suspend) {
+		if (elliptic_send_suspend(true))
+			EL_PRINT_E("ultrasound_enable_set: re-assert suspend failed");
+	}
+
+	mutex_unlock(&ultrasound_suspend_lock);
+
+	return ret;
 }
 
 static uint32_t ultrasound_tx_port_cache;
@@ -409,6 +451,49 @@ int elliptic_ultrasound_rx_port_set(struct snd_kcontrol *kcontrol,
 
 	return 0;
 }
+
+/**
+ * elliptic_set_speaker_suspend() - suspend ultrasound while the loudspeaker
+ * amplifier that shares the ultrasound transducer is driven at high gain.
+ * @suspend: true when the amplifier is about to become loud, false once it
+ *           is quiet again.
+ *
+ * On a suspend transition the engine is ramped down first so that the
+ * ultrasound tone fades out before the amplifier gain is raised.
+ *
+ * Return: the previous speaker suspend request, so callers can roll back.
+ */
+bool elliptic_set_speaker_suspend(bool suspend)
+{
+	bool prev, was_effective, now_effective;
+	int32_t rampdown[4] = {-1, 0, 0, 0};
+
+	mutex_lock(&ultrasound_suspend_lock);
+
+	prev = ultrasound_spk_suspend;
+	was_effective = ultrasound_hal_suspend || prev;
+	ultrasound_spk_suspend = suspend;
+	now_effective = ultrasound_hal_suspend || suspend;
+	elliptic_system_configuration_cache.engine_suspend = now_effective;
+
+	if (ultrasound_enable_cache && was_effective != now_effective) {
+		if (now_effective && ultrasound_rx_port_cache) {
+			if (!elliptic_data_write(ELLIPTIC_ULTRASOUND_SET_PARAMS,
+					(const char *)rampdown, sizeof(rampdown)))
+				usleep_range(10000, 12000);
+			else
+				EL_PRINT_E("speaker_suspend: rampdown failed");
+		}
+		if (elliptic_send_suspend(now_effective))
+			EL_PRINT_E("speaker_suspend: suspend=%d failed",
+				   now_effective);
+	}
+
+	mutex_unlock(&ultrasound_suspend_lock);
+
+	return prev;
+}
+EXPORT_SYMBOL(elliptic_set_speaker_suspend);
 
 int elliptic_ultrasound_rampdown_get(struct snd_kcontrol *kcontrol,
 					struct snd_ctl_elem_value *ucontrol)
@@ -820,6 +905,20 @@ int elliptic_system_configuration_param_put(
 	if (mc->reg != ELLIPTIC_SYSTEM_CONFIGURATION)
 		return -EINVAL;
 
+	if (mc->shift == ELLIPTIC_SYSTEM_CONFIGURATION_SUSPEND) {
+		bool effective;
+		int ret;
+
+		mutex_lock(&ultrasound_suspend_lock);
+		ultrasound_hal_suspend = !!ucontrol->value.integer.value[0];
+		effective = ultrasound_hal_suspend || ultrasound_spk_suspend;
+		elliptic_system_configuration_cache.engine_suspend = effective;
+		ret = elliptic_send_suspend(effective);
+		mutex_unlock(&ultrasound_suspend_lock);
+
+		return ret;
+	}
+
 	if (mc->shift >= ELLIPTIC_SYSTEM_CONFIGURATION_CUSTOM_SETTING_0 &&
 		mc->shift <= ELLIPTIC_SYSTEM_CONFIGURATION_CUSTOM_SETTING_15){
 		const size_t csi =
@@ -912,13 +1011,6 @@ int elliptic_system_configuration_param_put(
 		param.type = ESCPT_OUTPUT_ENABLED;
 		param.output_enabled =
 		elliptic_system_configuration_cache.output_enabled;
-		break;
-	case ELLIPTIC_SYSTEM_CONFIGURATION_SUSPEND:
-		elliptic_system_configuration_cache.engine_suspend =
-			ucontrol->value.integer.value[0];
-		param.type = ESCPT_SUSPEND;
-		param.engine_suspend =
-		elliptic_system_configuration_cache.engine_suspend;
 		break;
 	case ELLIPTIC_SYSTEM_CONFIGURATION_EXTERNAL_EVENT:
 		elliptic_system_configuration_cache.external_event =
