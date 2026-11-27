@@ -81,6 +81,8 @@ struct cs35l41_private {
 	struct mutex rate_lock;
 	int dc_current_cnt;
 	int cspl_cmd;
+	/* Suspend Elliptic ultrasound while AMP PCM Gain is non-zero */
+	bool ultrasound_suspend_on_gain;
 };
 
 void cs35l41_ssr_recovery(struct device *dev, void *data);

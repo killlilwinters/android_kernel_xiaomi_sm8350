@@ -106,6 +106,12 @@ extern unsigned int elliptic_add_component_controls(void *platform);
 
 void elliptic_set_calibration_data(uint8_t *calib_data, size_t size);
 
+/*
+ * Suspend ultrasound while the loudspeaker amplifier that shares the
+ * ultrasound transducer is loud. Returns the previous request.
+ */
+bool elliptic_set_speaker_suspend(bool suspend);
+
 enum elliptic_system_configuration_parameter_type {
 
 	ESCPT_SPEAKER_SCALING = 1,
